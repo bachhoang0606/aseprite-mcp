@@ -129,6 +129,26 @@ shipped fix ≈ 25–35% of pixels, mostly palette/edge cleanup) → review ≥4
   review <4; fall back by **regenerating with a stricter prompt**, not redrawing.
 - #1 quality lever is **source clarity**, not the downscale algorithm.
 
+**Zoom-family benchmark (2026-07-02).** Reproducing the pipelines on the assassin
+source (cleaned with `tools/alpha_cleanup.py`) and scoring 14 frames against the
+**shipped** 32px sheet:
+
+| pipeline | alpha IoU | mean RGB dist |
+|---|---:|---:|
+| nearest 128→32 (pure zoom) | **0.863** | 15.4 |
+| **V1: premul-avg→64 + quant24 + NN→32** | 0.838 | **8.8** |
+| majority/dominant 128→32 | 0.754 | 22.7 |
+| premul-avg 128→32 + quant24 | 0.846 | 13.3 |
+
+Findings: (1) the resize family tracks the shipped asset far better than
+majority-vote on this flat-colour source — `dominant`, the current import default,
+is the *farthest* from what shipped; (2) pure zoom alone is not the winner — V1's
+quantize step halves the colour error ("crispness comes from quantize + NN");
+(3) after the premultiplied fix, `method:"average"` + palette snap ≈ the V1 recipe
+**available in the tool today**. Caveat: single asset whose shipped output was
+itself V1-made — the cross-asset "no global winner" finding still governs, which
+is why the dry-run comparison remains the arbiter.
+
 ## 7. Status
 
 - **2026-06-30:** Group A landed (`tools/timing_lint.py` +
