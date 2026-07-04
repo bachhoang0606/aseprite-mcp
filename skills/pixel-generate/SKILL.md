@@ -48,22 +48,51 @@ Pick the FIRST available; do not introduce a paid dependency you don't need.
 Pixel-native generators (PixelLab, Retro Diffusion) emit on-grid limited-palette output (less
 cleanup); general ones (gpt-image, Gemini/Imagen, FLUX) emit AA raster (needs the full pipeline §3).
 
-## 3. Discipline the result (this is the value-add — always do it)
-Whatever the source, bring the base in and make it native to the sheet:
-1. **Import** onto a locked Reference layer:
-   - still image → `live_import_reference filename="<png>" layer="Reference" snap:true`
+**Generation prompt contract (the #1 quality lever).** ~6.9k downscale experiments
+(`docs/research/pixel-art-studio-gap-analysis.md`) converged on: *source clarity beats any
+downscale algorithm*. When YOU control the prompt, demand downscale-survivable art:
+- **4–6 flat colours** total, 8–14 large colour clusters — no gradients, no AA, no noise;
+- every readable feature **≥ 8 source px thick** (no tiny trim/jewelry/facial detail);
+- flat **`#ff00ff` chroma-key** (or transparent) background — nothing else in frame;
+- **integer ratio** source→target (e.g. 128px cell → 32px sprite, 4:1); generate LARGE, never
+  at target size with a general model;
+- one consistent scale + **shared foot baseline** across frames; right-facing 3/4 (mirror in-engine).
+
+## 3. Discipline the result — **base-and-fix** (this is the value-add — always do it)
+The downscaled import is your **editable BASE, not a locked reference to trace over**. The
+empirical record is one-sided: every shipped generate→downscale asset came from an automated
+base plus *targeted fixes on that base* — none from a from-scratch redraw (see
+`docs/research/pixel-art-studio-gap-analysis.md`; typical fix ≈ 25–35% of pixels, mostly
+palette/edge cleanup, far cheaper than redrawing 100%).
+1. **Clean alpha first** (mandatory for AI renders / chroma-key output):
+   `python tools/alpha_cleanup.py <png> -o <clean.png>` — edge-connected chroma removal,
+   speck removal, edge despill, binary alpha. Soft halo pixels otherwise import as real pixels.
+2. **Import onto an editable `Base` layer**:
+   - still image → `live_import_reference filename="<clean.png>" layer="Base" snap:true`
      (add `regrid:true` if it's scaled / "fake" pixel art — recovers the native grid; set
-     `width`/`height` to your sprite grid or omit for the sprite size / detected native;
-     `auto_colors:N` if you have no palette yet).
+     `width`/`height` to your sprite grid; `auto_colors:N` if you have no palette yet).
    - animation (sheet / frame list) → `live_import_animation` (sheet `{cols,rows}` or `frames[]`,
      one shared palette via `palette`/`auto_colors`, `fps`, `tag`).
-2. **Lock** it (`live_set_layer_properties layer="Reference" editable:false`) and trace/clean on a
-   NEW draft layer above — don't edit the Reference.
-3. **Restyle to project-native:** snap to the active palette, fix ramps/light (`/pixel-shade`),
-   remove orphans/strays.
-4. **Rig / animate** if needed (`/pixel-new` rig, `/pixel-animate`).
-5. **Self-review:** `/pixel-review` (rules/06) — the "missing middle step" that turns a generic
-   generated base into art native to your sheet. Fix must-fail items before done.
+3. **Verify before editing:** `live_save_preview` (gutter) + `tools/lint_sprite.py` — read what
+   the downscale actually produced; note orphans, lost role-colours, silhouette damage.
+4. **Fix details ON the base** with `live_draw_pixels`: remove orphan/noisy pixels, restore
+   role-critical highlights (eyes, weapon edge, class accent), re-thicken a collapsed silhouette,
+   then `/pixel-shade` for ramps/light. Keep the palette locked.
+5. **Rig / animate** if needed (`/pixel-new` rig, `/pixel-animate`).
+6. **Self-review:** `/pixel-review` (rules/06 + rules/07) — fix must-fail items before done.
+
+**Pick the method with `dry_run` (no global winner exists):**
+- Before committing, call the import with **`dry_run:true`** — it writes one candidate per
+  method (`dominant` / `average` / `nearest`) plus a side-by-side `board.png` to
+  `<source>_candidates/`, drawing nothing. Read the board, judge silhouette / role-colour /
+  thin-detail survival, then re-invoke without `dry_run` using the winner.
+- Rule of thumb (real-data benchmarked, gap-analysis §6): flat-colour AI renders →
+  `average` (best colour fidelity) or `nearest` (best thin-detail/mask); `dominant` suits
+  already-pixel-native sources. Escalate palette size only if role colours are lost.
+
+**Fall back:** source badly broken (wrong pose/direction, missing frames, painterly mush) →
+**REGENERATE with a stricter §2 contract prompt** — do *not* hand-trace a bad source; a
+stronger generated source beats a weaker manual redraw.
 
 ## 4. Cost & licensing gate (paid tier only — §2.3 / paid §2.1)
 - **Opt-in + key + budget.** Never make a paid call without an explicit user opt-in (`--online` /
