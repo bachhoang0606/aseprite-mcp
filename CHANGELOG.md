@@ -37,8 +37,32 @@
   **Claude Code plugin** and its `/pixel-*` commands (README was previously server-only)
   plus the plugin-side quality gates; new **`docs/codex.md`** covers the Codex path (MCP
   tools + `.agents/skills/` + `AGENTS.md`).
+- **Alpha cleanup gate (`tools/alpha_cleanup.py`) — Group B #1.** Stdlib pre-import gate
+  for AI renders / chroma-key output: edge-connected chroma flood (interior key-coloured
+  detail survives), enclosed-speck removal, binary alpha snap, and edge despill. Port of
+  the studio's empirically-converged Alpha Cleanup Gate; validated against the studio's
+  own cleaned production sheet (768×384 assassin: **0.95% alpha-mask delta, 0% RGB
+  delta**). `--selftest`; Tier-A check `alpha_cleanup` → harness now 22/22.
+- **Flow decision recorded (gap-analysis §6).** The generate→pixel-art path is **Gated
+  Base-and-Fix**: import the downscale as an editable `Base` layer and fix details on it
+  (~25–35% of pixels), escalating by re-import/regeneration — grounded in the studio
+  outcome data (all 3 shipped packs were automated base + targeted fixes; none redrawn)
+  and adversarially verified.
+
+### Fixed
+- **`average` import method no longer bleeds halo RGB (premultiplied alpha).**
+  `reference.rs::average_cell` now weights each pixel's RGB by its alpha, so
+  near-transparent AA fringe / decontamination halos (ubiquitous in AI PNGs) no longer
+  darken the mean at full strength — the classic unassociated-RGBA dark-fringe bug, and
+  the studio V1 pipeline's documented fix. Regression test
+  `average_weights_by_alpha_no_dark_fringe`; all-opaque behaviour unchanged (166 tests).
 
 ### Changed
+- **`/pixel-generate` §3 rewritten from reference-trace to base-and-fix** (all three
+  copies: plugin skill + repo/user Codex skills), with the studio generation prompt
+  contract (4–6 flat colours, ≥8 px features, chroma/transparent bg, integer 4:1, shared
+  foot baseline) and the alpha-cleanup step as the new mandatory first move. Fallback is
+  now *regenerate with a stricter prompt*, not hand-tracing a bad source.
 - **`tools/lint_sprite.py` auto-derives the colour budget from canvas size**
   (`knowledge/scale-hierarchy.json`) when `--budget` is omitted — smaller sprites get
   a tighter cap — so "too many colours for this size" is gated by default

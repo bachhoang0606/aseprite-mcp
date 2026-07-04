@@ -29,16 +29,26 @@ so the import can snap on-model.
 Pixel-native generators (PixelLab, Retro Diffusion) emit on-grid limited-palette output (less
 cleanup); general ones (gpt-image, Imagen, FLUX) emit AA raster (needs the full §3 cleanup).
 
-## 3. Import + discipline (the value-add — always do it)
-- **Single sprite** → `live_import_reference filename=<png> layer="Reference" snap:true`
+## 3. Import + discipline — **base-and-fix** (the value-add — always do it)
+The downscaled import is your **editable BASE, not a locked reference to trace over** — every
+shipped generate→downscale asset came from an automated base + targeted fixes (~25–35% of pixels,
+mostly palette/edge cleanup); none from a from-scratch redraw.
+- **Clean alpha first** (AI renders / chroma output): `python tools/alpha_cleanup.py <png> -o <clean.png>`
+  (aseprite-mcp repo) — chroma removal, despill, binary alpha; else halo pixels import as real pixels.
+- **Single sprite** → `live_import_reference filename=<clean.png> layer="Base" snap:true`
   (add `regrid:true` if it's scaled / "fake" pixel art; set `width`/`height` to your sprite
   grid; `auto_colors:N` if you have no palette yet).
 - **Sprite sheet / animation** → `live_import_animation` (sheet `{cols,rows}` or `frames[]`,
   one shared `palette` / `auto_colors`, `fps`, `tag`) — slices the sheet into frames + a tag.
-- **Lock** the Reference layer (`editable:false`); trace / clean on a NEW layer above it.
-- **Restyle native:** snap to the palette, fix ramps/light (`$pixel-shade`), remove orphans/strays.
-  > Note: downscaling a big AI sheet → small clean sprite is still basic (dominant/average + regrid);
-  > expect manual cleanup. A dedicated downscaler/alpha-cleanup is planned (gap-analysis Group B).
+- **Verify** (`live_save_preview` + lint), then **fix details ON the base** with `live_draw_pixels`:
+  orphans, role-critical highlights (eyes/weapon/accent), collapsed silhouette; `$pixel-shade` ramps.
+- **Escalate:** review < 4 → re-import with the other method (dominant↔average) / other palette size.
+  Source badly broken → **REGENERATE with a stricter prompt** (a stronger generated source beats a
+  weaker manual redraw); don't hand-trace a bad source.
+
+**Generation prompt contract** (source quality is the #1 lever): 4–6 flat colours, features ≥8 px
+thick, flat `#ff00ff`/transparent bg, integer ratio (128→32), same scale + shared foot baseline
+per frame, right-facing 3/4.
 
 ## 4. Cost & licensing gate (paid tier only)
 Never make a paid call without explicit user opt-in + a one-line budget note. **Licensing follows

@@ -152,8 +152,11 @@ fn consider(best_count: &mut u32, best_key: &mut u32, best_color: &mut Rgba<u8>,
     }
 }
 
-/// Mean of the cell's opaque pixels, snapped to the palette if one is given. A
-/// majority-transparent cell (transparent ≥ opaque) is output transparent.
+/// Alpha-weighted (premultiplied) mean of the cell's non-transparent pixels, snapped to the
+/// palette if one is given. Weighting each pixel's RGB by its alpha keeps near-transparent
+/// AA fringe / decontaminated-halo pixels (ubiquitous in AI-generated PNGs) from bleeding
+/// their raw RGB into the mean at full strength — the classic dark-fringe bug of averaging
+/// unassociated RGBA. A majority-transparent cell (transparent ≥ opaque) is output transparent.
 fn average_cell(
     src: &RgbaImage,
     x0: u32,
@@ -162,25 +165,27 @@ fn average_cell(
     y1: u32,
     palette: Option<&[CRgba]>,
 ) -> Rgba<u8> {
-    let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
-    let mut transparent = 0u64;
+    let (mut r, mut g, mut b, mut w) = (0u64, 0u64, 0u64, 0u64);
+    let (mut opaque, mut transparent) = (0u64, 0u64);
     for y in y0..y1 {
         for x in x0..x1 {
             let p = src.get_pixel(x, y).0;
             if p[3] == 0 {
                 transparent += 1;
             } else {
-                r += p[0] as u64;
-                g += p[1] as u64;
-                b += p[2] as u64;
-                n += 1;
+                let a = p[3] as u64;
+                r += p[0] as u64 * a;
+                g += p[1] as u64 * a;
+                b += p[2] as u64 * a;
+                w += a;
+                opaque += 1;
             }
         }
     }
-    if n == 0 || transparent >= n {
+    if opaque == 0 || transparent >= opaque {
         return Rgba([0, 0, 0, 0]);
     }
-    let mean = CRgba::rgb((r / n) as u8, (g / n) as u8, (b / n) as u8);
+    let mean = CRgba::rgb((r / w) as u8, (g / w) as u8, (b / w) as u8);
     let c = match palette {
         Some(pal) => color_ops::clamp_to_palette(mean, pal),
         None => mean,
@@ -385,6 +390,19 @@ mod tests {
         px(&mut img, 1, 0, [200, 0, 0, 255]);
         let out = downscale_to_grid(&img, 1, 1, None, Method::Average);
         assert_eq!(*out.get_pixel(0, 0), Rgba([150, 0, 0, 255]));
+    }
+
+    #[test]
+    fn average_weights_by_alpha_no_dark_fringe() {
+        // 4×1 cell: one solid red + three near-transparent black halo pixels (a=1),
+        // as AI renders leave around a keyed edge. Unweighted mean would collapse to
+        // (63,0,0) dark red-grey; the premultiplied mean stays essentially red.
+        let mut img = RgbaImage::from_pixel(4, 1, Rgba([0, 0, 0, 1]));
+        px(&mut img, 0, 0, [255, 0, 0, 255]);
+        let out = downscale_to_grid(&img, 1, 1, None, Method::Average);
+        let p = out.get_pixel(0, 0).0;
+        assert_eq!(p[3], 255);
+        assert!(p[0] >= 250, "halo bled into the mean: {p:?}");
     }
 
     #[test]

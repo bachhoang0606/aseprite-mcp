@@ -20,6 +20,7 @@ from pixelpng import read_png  # noqa: E402
 import lint_sprite  # noqa: E402
 import timing_lint  # noqa: E402
 import export_guard  # noqa: E402
+import alpha_cleanup  # noqa: E402
 
 VISUAL = os.path.join(ROOT, "tests", "visual")
 PALETTE = os.path.join(ROOT, "knowledge", "palettes", "goblin-default.json")
@@ -276,6 +277,37 @@ def check_linter_autobudget():
     return ok, f"sizes->budget={table}, over_budget_flagged={flagged}"
 
 
+def check_alpha_cleanup():
+    """Group B #1: the pre-import alpha gate clears edge-connected chroma, culls an
+    enclosed speck, snaps semi-alpha halo to binary, despills key-leaning fringe —
+    and PRESERVES a large enclosed key-coloured region (> speck-max) for review."""
+    key, blue, w, h = (255, 0, 255), (40, 60, 220, 255), 16, 16
+    px = [(255, 0, 255, 255)] * (w * h)
+    for y in range(4, 12):
+        for x in range(4, 12):
+            px[y * w + x] = blue
+    px[6 * w + 6] = (255, 0, 255, 255)              # enclosed speck
+    px[5 * w + 4] = (235, 60, 235, 255)             # key-leaning fringe at edge
+    px[11 * w + 11] = (40, 60, 220, 60)             # sub-threshold halo
+    counts = alpha_cleanup.clean(px, w, h, key)
+    bg = counts["background_px"] == 256 - 64
+    speck = px[6 * w + 6] == (0, 0, 0, 0)
+    halo = px[11 * w + 11] == (0, 0, 0, 0)
+    despill = px[5 * w + 4] == blue
+    # large enclosed key region survives
+    px2 = [(255, 0, 255, 255)] * (w * h)
+    for y in range(2, 14):
+        for x in range(2, 14):
+            px2[y * w + x] = blue
+    for y in range(5, 8):
+        for x in range(4, 12):
+            px2[y * w + x] = (255, 0, 255, 255)
+    alpha_cleanup.clean(px2, w, h, key, speck_max=16)
+    survives = px2[6 * w + 6] != (0, 0, 0, 0)
+    ok = bg and speck and halo and despill and survives
+    return ok, f"bg={bg}, speck={speck}, halo={halo}, despill={despill}, big-region-survives={survives}"
+
+
 def check_export_guard():
     """A3: the export guard passes a clean integer scale and rejects a fractional /
     nonpositive one (the pixel-grid-destroying export mistake)."""
@@ -321,6 +353,7 @@ CHECKS = {
     "timing_lint_live_shape": check_timing_lint_live_shape,
     "linter_autobudget": check_linter_autobudget,
     "export_guard": check_export_guard,
+    "alpha_cleanup": check_alpha_cleanup,
 }
 
 

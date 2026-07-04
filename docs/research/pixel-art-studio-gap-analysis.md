@@ -110,10 +110,34 @@ if the project chooses to target action-game asset production.
 Port note: every studio script uses **PIL/Pillow**; this repo is **stdlib-only on
 `tools/pixelpng.py`** — ports must be reimplemented, not copied.
 
-## 6. Status
+## 6. The generate→pixel-art flow decision (2026-07-02)
 
-- **2026-06-30:** Group A under implementation (`tools/timing_lint.py` +
+A follow-up investigation (3 parallel evidence miners over the studio corpus, this
+repo, and external practice → flow design → adversarial verification, verdict
+*sound-with-corrections*) settled how the `/pixel-generate` path should work:
+
+**Gated Base-and-Fix.** Generate under the studio prompt contract (4–6 flat colours,
+features ≥8 px, `#ff00ff`/transparent bg, integer 4:1 e.g. 128→32, shared foot
+baseline) → alpha-cleanup gate → import with `regrid` + `dominant` + palette snap
+onto an **editable `Base` layer** → verify → **fix details on the base** (typical
+shipped fix ≈ 25–35% of pixels, mostly palette/edge cleanup) → review ≥4/5.
+- All three studio packs that shipped came from an automated downscale base +
+  human selection + targeted fixes; **zero** came from tracing over a locked
+  reference — the flow this repo's skill previously documented.
+- No single method wins globally (bard→palette-priority, tank→nearest-center,
+  assassin→premultiplied area-average): escalate to a multi-method comparison when
+  review <4; fall back by **regenerating with a stricter prompt**, not redrawing.
+- #1 quality lever is **source clarity**, not the downscale algorithm.
+
+## 7. Status
+
+- **2026-06-30:** Group A landed (`tools/timing_lint.py` +
   `knowledge/timing-budgets.json`, `knowledge/scale-hierarchy.json` +
   `lint_sprite` auto-budget, `tools/export_guard.py`,
   `rules/07-animation-review.md`), each wired into the Tier-A eval harness.
-- Groups B/C: pending the §5 positioning decision.
+- **2026-07-02:** Group B started per §6 — `tools/alpha_cleanup.py` (gap #3;
+  validated against the studio's own cleaned sheet: 0.95% alpha-mask delta, 0% RGB
+  delta), premultiplied-alpha fix to the `average` import method (part of gap #5),
+  and the `/pixel-generate` skill rewritten to base-and-fix.
+- Remaining B (dry-run candidates, m08/m10 methods, outline-expansion, per-frame
+  baseline) and C: pending the §5 positioning decision.

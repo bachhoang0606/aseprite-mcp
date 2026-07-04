@@ -95,6 +95,11 @@
       "id": "export_guard",
       "covers": ["/pixel-export", "rules/03"],
       "asserts": "the pre-export guard passes a clean integer scale and rejects a fractional or nonpositive export scale (pixel-grid destruction)"
+    },
+    {
+      "id": "alpha_cleanup",
+      "covers": ["/pixel-generate", "SPEC-006", "SPEC-012"],
+      "asserts": "the pre-import alpha gate clears edge-connected chroma background, culls enclosed specks, snaps semi-alpha halo to binary, despills key-leaning fringe, and preserves a large enclosed key-coloured region for review (validated against the studio's own cleaned sheet: 0.95% alpha mask delta, 0% RGB delta)"
     }
   ]
 }
