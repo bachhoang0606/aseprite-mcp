@@ -138,8 +138,9 @@ pub struct LiveImportReferenceParams {
     pub width: Option<u32>,
     /// Target grid height in pixels. Omit to use the active sprite's height.
     pub height: Option<u32>,
-    /// Downscale method: "dominant" (per-cell majority, edge-preserving — default) or
-    /// "average" (per-cell mean of opaque pixels).
+    /// Downscale method: "dominant" (per-cell majority, edge-preserving — default),
+    /// "average" (alpha-weighted per-cell mean — best for flat-colour AI renders), or
+    /// "nearest" (centre sample — keeps thin details a vote/mean would dissolve).
     pub method: Option<String>,
     /// Explicit palette to snap to (a list of `#rrggbb`). Omit to snap to the active
     /// sprite palette.
@@ -171,6 +172,11 @@ pub struct LiveImportReferenceParams {
     /// Top-left placement of the import on the canvas (default 0,0).
     pub at_x: Option<i32>,
     pub at_y: Option<i32>,
+    /// Render a candidate per EVERY method (dominant/average/nearest) plus a side-by-side
+    /// comparison board to `<source>_candidates/` and return their paths — WITHOUT drawing
+    /// anything. Pick the best base by eye, then re-invoke without `dry_run` using the chosen
+    /// `method`. Defaults to `false`.
+    pub dry_run: Option<bool>,
 }
 
 /// Grid layout of a sprite-sheet for `live_import_animation` (frames row-major: left→right,
@@ -198,7 +204,8 @@ pub struct LiveImportAnimationParams {
     pub width: Option<u32>,
     /// Target grid height per frame. Omit to use the active sprite's height.
     pub height: Option<u32>,
-    /// Downscale method: "dominant" (per-cell majority, default) or "average".
+    /// Downscale method: "dominant" (per-cell majority, default), "average" (alpha-weighted
+    /// mean), or "nearest" (centre sample — thin-detail preserving).
     pub method: Option<String>,
     /// One shared explicit palette (`#rrggbb` list) for ALL frames. Omit → the active palette.
     pub palette: Option<Vec<String>>,
@@ -225,6 +232,11 @@ pub struct LiveImportAnimationParams {
     /// Top-left placement of each frame on the canvas (default 0,0).
     pub at_x: Option<i32>,
     pub at_y: Option<i32>,
+    /// Render ONE re-assembled sheet per method (dominant/average/nearest) plus a comparison
+    /// board to `<source>_candidates/` and return their paths — WITHOUT creating frames or
+    /// drawing. Pick the best base by eye, then re-invoke without `dry_run` using the chosen
+    /// `method`. Defaults to `false`.
+    pub dry_run: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -2025,6 +2037,45 @@ impl LiveBridge {
             Some(self.fetch_active_palette().await?)
         };
 
+        // dry_run: render EVERY method's candidate + a comparison board to disk and return
+        // WITHOUT touching the sprite — the pick-the-base-by-eye step of the base-and-fix
+        // flow (no global method winner; see docs/research/pixel-art-studio-gap-analysis §6).
+        if params.dry_run.unwrap_or(false) {
+            let candidates: Vec<(&'static str, image::RgbaImage)> = crate::reference::Method::ALL
+                .iter()
+                .map(|&m| {
+                    let g = match native {
+                        Some(nat) => crate::reference::regrid_then_fit(&img, nat, (tw, th), palette.as_deref(), m),
+                        None => crate::reference::downscale_to_grid(&img, tw, th, palette.as_deref(), m),
+                    };
+                    (m.name(), g)
+                })
+                .collect();
+            let (entries, board) = write_candidates(&params.filename, &candidates)?;
+            return Ok(json!({
+                "changed": false,
+                "dry_run": true,
+                "source": { "width": sw, "height": sh },
+                "target": { "width": tw, "height": th },
+                "palette_size": palette.as_ref().map(|p| p.len()),
+                "candidates": entries,
+                "board": board,
+                "regrid": detected.as_ref().map(|g| json!({
+                    "detected_scale": g.scale,
+                    "native": { "width": g.native[0], "height": g.native[1] },
+                    "applied": honored,
+                })),
+                "auto_palette": auto_palette.as_ref().map(|p| json!({
+                    "method": params.palette_method.as_deref().unwrap_or("median_cut"),
+                    "requested": params.auto_colors,
+                    "count": p.len(),
+                    "colors": p.iter().map(|c| c.to_hex()).collect::<Vec<_>>(),
+                })),
+                "note": "no pixels were drawn — inspect the board, then re-invoke without dry_run using the chosen method",
+            })
+            .to_string());
+        }
+
         // Pure core: downscale + snap. A honoured upscale routes through the regrid two-pass
         // (recover the exact native, then fit) so the final downscale starts from clean 1×
         // pixels rather than the scaled blur; otherwise a plain content-aware shrink.
@@ -2059,7 +2110,7 @@ impl LiveBridge {
             "source": { "width": sw, "height": sh },
             "target": { "width": tw, "height": th },
             "factor": (sw.max(sh) as f64 / tw.max(th).max(1) as f64),
-            "method": if method == crate::reference::Method::Average { "average" } else { "dominant" },
+            "method": method.name(),
             "palette_size": palette.as_ref().map(|p| p.len()),
             "pixels_drawn": drawn,
             "distinct_colors": distinct,
@@ -2253,6 +2304,63 @@ impl LiveBridge {
             Some(self.fetch_active_palette().await?)
         };
 
+        // dry_run: re-assemble ONE downscaled sheet per method (the studio's contact-sheet
+        // comparison) + a board, draw nothing, create no frames. Layout mirrors the input
+        // (sheet grid, or n×1 for a frame list).
+        if params.dry_run.unwrap_or(false) {
+            let (cols, rows) = match &params.sheet {
+                Some(g) => (g.cols, g.rows),
+                None => (n, 1),
+            };
+            let mut sheets: Vec<(&'static str, image::RgbaImage)> = Vec::new();
+            for m in crate::reference::Method::ALL {
+                let mut sheet_img = image::RgbaImage::new(cols * tw, rows * th);
+                for (i, frame) in frames.iter().enumerate() {
+                    let grid = match native {
+                        Some(nat) => crate::reference::regrid_then_fit(frame, nat, (tw, th), palette.as_deref(), m),
+                        None => crate::reference::downscale_to_grid(frame, tw, th, palette.as_deref(), m),
+                    };
+                    let (cx, cy) = (i as u32 % cols, i as u32 / cols);
+                    for y in 0..grid.height().min(th) {
+                        for x in 0..grid.width().min(tw) {
+                            sheet_img.put_pixel(cx * tw + x, cy * th + y, *grid.get_pixel(x, y));
+                        }
+                    }
+                }
+                sheets.push((m.name(), sheet_img));
+            }
+            let anchor = params
+                .filename
+                .clone()
+                .or_else(|| params.frames.as_ref().and_then(|f| f.first().cloned()))
+                .unwrap_or_else(|| "import.png".into());
+            let (entries, board) = write_candidates(&anchor, &sheets)?;
+            return Ok(json!({
+                "changed": false,
+                "dry_run": true,
+                "source_mode": source_mode,
+                "frames": n,
+                "per_frame": { "width": tw, "height": th },
+                "sheet_layout": { "cols": cols, "rows": rows },
+                "palette_size": palette.as_ref().map(|p| p.len()),
+                "candidates": entries,
+                "board": board,
+                "regrid": detected.as_ref().map(|g| json!({
+                    "detected_scale": g.scale,
+                    "native": { "width": g.native[0], "height": g.native[1] },
+                    "applied": honored,
+                })),
+                "auto_palette": auto_palette.as_ref().map(|p| json!({
+                    "method": params.palette_method.as_deref().unwrap_or("median_cut"),
+                    "requested": params.auto_colors,
+                    "count": p.len(),
+                    "colors": p.iter().map(|c| c.to_hex()).collect::<Vec<_>>(),
+                })),
+                "note": "no frames were created — inspect the per-method sheets/board, then re-invoke without dry_run using the chosen method",
+            })
+            .to_string());
+        }
+
         // ---- 5. Ensure frames + lay each down on the shared palette ----
         let start = params.start_frame.unwrap_or(1).max(1);
         let fps = params.fps.unwrap_or(12.0);
@@ -2317,7 +2425,7 @@ impl LiveBridge {
             "start_frame": start,
             "per_frame": { "width": tw, "height": th },
             "fps": fps,
-            "method": if method == crate::reference::Method::Average { "average" } else { "dominant" },
+            "method": method.name(),
             "palette_size": palette.as_ref().map(|p| p.len()),
             "pixels_drawn": total_pixels,
             "distinct_colors": max_distinct,
@@ -3526,6 +3634,46 @@ fn validate_target_dims(tw: u32, th: u32) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Write `dry_run` candidate PNGs and a side-by-side comparison board to
+/// `<anchor stem>_candidates/` next to the source file; return (per-candidate summary
+/// entries, board path). The board is nearest-upscaled so its total width lands near
+/// ~960px (vision-legible), matching the preview reading convention.
+fn write_candidates(
+    anchor: &str,
+    images: &[(&'static str, image::RgbaImage)],
+) -> Result<(Vec<Value>, String), String> {
+    let anchor_path = std::path::Path::new(anchor);
+    let stem = anchor_path.file_stem().and_then(|s| s.to_str()).unwrap_or("import");
+    let dir = anchor_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join(format!("{stem}_candidates"));
+    let werr = |what: &std::path::Path, e: &dyn std::fmt::Display| {
+        live_error("candidate_write_failed", &format!("could not write '{}': {e}", what.display()), None)
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| werr(&dir, &e))?;
+
+    let mut entries = Vec::new();
+    for (name, img) in images {
+        let path = dir.join(format!("{name}.png"));
+        img.save_with_format(&path, image::ImageFormat::Png).map_err(|e| werr(&path, &e))?;
+        entries.push(json!({
+            "method": name,
+            "file": path.to_string_lossy(),
+            "distinct_colors": crate::reference::distinct_colors(img),
+            "opaque_pixels": img.pixels().filter(|p| p.0[3] != 0).count(),
+        }));
+    }
+
+    let total_w: u32 = images.iter().map(|(_, i)| i.width()).sum::<u32>().max(1);
+    let scale = (960 / total_w).clamp(1, 16);
+    let refs: Vec<&image::RgbaImage> = images.iter().map(|(_, i)| i).collect();
+    let board = crate::reference::candidate_board(&refs, scale, 8);
+    let board_path = dir.join("board.png");
+    board.save_with_format(&board_path, image::ImageFormat::Png).map_err(|e| werr(&board_path, &e))?;
+    Ok((entries, board_path.to_string_lossy().into_owned()))
 }
 
 /// Parse an explicit `#rrggbb`(`aa`) palette list into `color_ops::Rgba`. Pure.

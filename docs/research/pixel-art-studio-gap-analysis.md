@@ -159,5 +159,9 @@ is why the dry-run comparison remains the arbiter.
   validated against the studio's own cleaned sheet: 0.95% alpha-mask delta, 0% RGB
   delta), premultiplied-alpha fix to the `average` import method (part of gap #5),
   and the `/pixel-generate` skill rewritten to base-and-fix.
-- Remaining B (dry-run candidates, m08/m10 methods, outline-expansion, per-frame
-  baseline) and C: pending the §5 positioning decision.
+- **2026-07-04:** `method:"nearest"` (the m05/m10 zoom family) + `dry_run` candidate
+  boards landed on both import tools; the real-data efficacy gate
+  (`real_sheet_zoom_family_beats_dominant`) reproduces the §6 table with the
+  production code (nearest 0.863/15.4, average 0.846/12.8, dominant 0.754/24.3).
+- Remaining B (m08 palette-priority, outline-expansion, per-frame baseline) and C:
+  pending the §5 positioning decision.

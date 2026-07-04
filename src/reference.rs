@@ -24,8 +24,12 @@ pub const MAX_SOURCE_EDGE: u32 = 8192;
 pub enum Method {
     /// Majority vote over the cell's pixels (edge-preserving). Default.
     Dominant,
-    /// Mean of the cell's opaque pixels (smoother).
+    /// Alpha-weighted mean of the cell's non-transparent pixels (smoother).
     Average,
+    /// Centre sample of the cell (the studio's m05/m10 "zoom" family): keeps thin
+    /// high-contrast details a vote or a mean would dissolve, at the cost of more
+    /// per-frame noise. Best on flat-colour / pre-snapped sources.
+    Nearest,
 }
 
 impl Method {
@@ -33,11 +37,24 @@ impl Method {
         match s {
             "dominant" => Ok(Method::Dominant),
             "average" => Ok(Method::Average),
+            "nearest" => Ok(Method::Nearest),
             other => Err(format!(
-                "method must be \"dominant\" or \"average\" (got \"{other}\")"
+                "method must be \"dominant\", \"average\" or \"nearest\" (got \"{other}\")"
             )),
         }
     }
+
+    /// The wire name (for summaries / candidate labels).
+    pub fn name(self) -> &'static str {
+        match self {
+            Method::Dominant => "dominant",
+            Method::Average => "average",
+            Method::Nearest => "nearest",
+        }
+    }
+
+    /// Every selectable method, in the candidate order `dry_run` reports.
+    pub const ALL: [Method; 3] = [Method::Dominant, Method::Average, Method::Nearest];
 }
 
 /// The source-px span `[a, b)` that output cell `o` covers along one axis of length `src`
@@ -90,7 +107,31 @@ fn collapse_cell(
     match method {
         Method::Dominant => dominant_cell(src, x0, x1, y0, y1, palette),
         Method::Average => average_cell(src, x0, x1, y0, y1, palette),
+        Method::Nearest => nearest_cell(src, x0, x1, y0, y1, palette),
     }
+}
+
+/// Centre sample: take the pixel at the middle of the cell as-is (snap-after-sample when a
+/// palette is given). A transparent centre stays transparent — matching the subsampling
+/// semantics of the studio's m05/m10 methods, which won on thin-detail preservation.
+fn nearest_cell(
+    src: &RgbaImage,
+    x0: u32,
+    x1: u32,
+    y0: u32,
+    y1: u32,
+    palette: Option<&[CRgba]>,
+) -> Rgba<u8> {
+    let p = src.get_pixel(x0 + (x1 - x0) / 2, y0 + (y1 - y0) / 2).0;
+    if p[3] == 0 {
+        return Rgba([0, 0, 0, 0]);
+    }
+    let c = CRgba::rgb(p[0], p[1], p[2]);
+    let c = match palette {
+        Some(pal) => color_ops::clamp_to_palette(c, pal),
+        None => c,
+    };
+    Rgba([c.r, c.g, c.b, 255])
 }
 
 /// Majority vote: a transparent pixel votes "transparent", an opaque one votes its nearest
@@ -191,6 +232,35 @@ fn average_cell(
         None => mean,
     };
     Rgba([c.r, c.g, c.b, 255])
+}
+
+/// Compose `dry_run` candidates into one vision-legible board: each candidate
+/// nearest-upscaled ×`scale`, laid left→right with a dark gap — same reading
+/// convention as the filmstrip. Candidate order is the caller's (Method::ALL).
+pub fn candidate_board(candidates: &[&RgbaImage], scale: u32, gap: u32) -> RgbaImage {
+    let scale = scale.max(1);
+    let cell_w = candidates.iter().map(|c| c.width()).max().unwrap_or(1) * scale;
+    let cell_h = candidates.iter().map(|c| c.height()).max().unwrap_or(1) * scale;
+    let n = candidates.len().max(1) as u32;
+    let mut out = RgbaImage::from_pixel(
+        n * cell_w + (n + 1) * gap,
+        cell_h + 2 * gap,
+        Rgba([64, 64, 68, 255]),
+    );
+    for (i, cand) in candidates.iter().enumerate() {
+        let ox = gap + i as u32 * (cell_w + gap);
+        for y in 0..cand.height() {
+            for x in 0..cand.width() {
+                let p = *cand.get_pixel(x, y);
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        out.put_pixel(ox + x * scale + dx, gap + y * scale + dy, p);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Distinct opaque colours in `img` (for the import summary).
@@ -393,6 +463,53 @@ mod tests {
     }
 
     #[test]
+    fn nearest_samples_the_cell_centre() {
+        // 4×4 -> 1×1: the centre offset is f/2 = 2, i.e. pixel (2,2) — the exact formula
+        // the real-data bench used (x*f + f//2), so its shipped-asset numbers transfer.
+        let mut img = RgbaImage::from_pixel(4, 4, Rgba([200, 0, 0, 255]));
+        px(&mut img, 2, 2, [0, 0, 255, 255]);
+        let out = downscale_to_grid(&img, 1, 1, None, Method::Nearest);
+        assert_eq!(*out.get_pixel(0, 0), Rgba([0, 0, 255, 255]));
+    }
+
+    #[test]
+    fn nearest_keeps_thin_detail_the_vote_dissolves() {
+        // 15 red + 1 white centre pixel: majority erases the highlight, nearest keeps it —
+        // the m10 thin-detail property (blade/scarf/VFX survival).
+        let mut img = RgbaImage::from_pixel(4, 4, Rgba([200, 0, 0, 255]));
+        px(&mut img, 2, 2, [255, 255, 255, 255]);
+        let vote = downscale_to_grid(&img, 1, 1, None, Method::Dominant);
+        let zoom = downscale_to_grid(&img, 1, 1, None, Method::Nearest);
+        assert_eq!(*vote.get_pixel(0, 0), Rgba([200, 0, 0, 255]));
+        assert_eq!(*zoom.get_pixel(0, 0), Rgba([255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn nearest_snaps_to_palette_and_respects_transparent_centre() {
+        let palette = [CRgba::rgb(250, 250, 250), CRgba::rgb(10, 10, 10)];
+        let mut img = RgbaImage::from_pixel(4, 4, Rgba([0, 0, 0, 0]));
+        px(&mut img, 2, 2, [240, 240, 240, 255]);
+        let out = downscale_to_grid(&img, 1, 1, Some(&palette), Method::Nearest);
+        assert_eq!(*out.get_pixel(0, 0), Rgba([250, 250, 250, 255]));
+        // Transparent centre stays transparent even with opaque pixels elsewhere.
+        let mut img2 = RgbaImage::from_pixel(4, 4, Rgba([200, 0, 0, 255]));
+        px(&mut img2, 2, 2, [0, 0, 0, 0]);
+        let out2 = downscale_to_grid(&img2, 1, 1, None, Method::Nearest);
+        assert_eq!(out2.get_pixel(0, 0).0[3], 0);
+    }
+
+    #[test]
+    fn candidate_board_lays_out_upscaled_cells() {
+        let a = RgbaImage::from_pixel(2, 2, Rgba([255, 0, 0, 255]));
+        let b = RgbaImage::from_pixel(2, 2, Rgba([0, 255, 0, 255]));
+        let board = candidate_board(&[&a, &b], 2, 1);
+        assert_eq!((board.width(), board.height()), (2 * 4 + 3, 4 + 2));
+        assert_eq!(*board.get_pixel(1, 1), Rgba([255, 0, 0, 255])); // first cell
+        assert_eq!(*board.get_pixel(6, 1), Rgba([0, 255, 0, 255])); // second cell
+        assert_eq!(*board.get_pixel(5, 1), Rgba([64, 64, 68, 255])); // gap
+    }
+
+    #[test]
     fn average_weights_by_alpha_no_dark_fringe() {
         // 4×1 cell: one solid red + three near-transparent black halo pixels (a=1),
         // as AI renders leave around a keyed edge. Unweighted mean would collapse to
@@ -415,6 +532,74 @@ mod tests {
             assert_eq!(*p, Rgba([40, 90, 160, 255]));
         }
         assert_eq!(distinct_colors(&out), 1);
+    }
+
+    /// Real-data efficacy gate (gap-analysis §6): on the shipped flat-colour production
+    /// sheet, the zoom family (nearest / premul average) must beat the majority vote.
+    /// Ignored by default — needs the studio corpus on disk. Run locally with:
+    ///   ASEPRITE_MCP_BENCH_SRC=<cleaned 768x384 source sheet> \
+    ///   ASEPRITE_MCP_BENCH_REF=<shipped 192x96 runtime sheet> \
+    ///   cargo test --bins real_sheet -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_sheet_zoom_family_beats_dominant() {
+        let (src_p, ref_p) = match (
+            std::env::var("ASEPRITE_MCP_BENCH_SRC"),
+            std::env::var("ASEPRITE_MCP_BENCH_REF"),
+        ) {
+            (Ok(a), Ok(b)) => (a, b),
+            _ => panic!("set ASEPRITE_MCP_BENCH_SRC and ASEPRITE_MCP_BENCH_REF"),
+        };
+        let src = image::open(&src_p).expect("bench src").to_rgba8();
+        let refi = image::open(&ref_p).expect("bench ref").to_rgba8();
+        assert_eq!((src.width(), src.height()), (768, 384), "expect 6x3 sheet of 128px cells");
+        assert_eq!((refi.width(), refi.height()), (192, 96), "expect 6x3 sheet of 32px cells");
+        // idle 4 / run 6 / attack 4, row-major.
+        let frames: Vec<(u32, u32)> =
+            [(0u32, 4u32), (1, 6), (2, 4)].iter().flat_map(|&(r, n)| (0..n).map(move |c| (c, r))).collect();
+        let crop = |img: &RgbaImage, cx: u32, cy: u32, s: u32| -> RgbaImage {
+            let mut out = RgbaImage::new(s, s);
+            for y in 0..s {
+                for x in 0..s {
+                    out.put_pixel(x, y, *img.get_pixel(cx * s + x, cy * s + y));
+                }
+            }
+            out
+        };
+        let score = |m: Method| -> (f64, f64) {
+            let (mut iou_sum, mut dist_sum) = (0.0f64, 0.0f64);
+            for &(cx, cy) in &frames {
+                let got = downscale_to_grid(&crop(&src, cx, cy, 128), 32, 32, None, m);
+                let want = crop(&refi, cx, cy, 32);
+                let (mut inter, mut uni, mut shared) = (0u32, 0u32, 0u32);
+                let mut dist = 0.0f64;
+                for (p, q) in got.pixels().zip(want.pixels()) {
+                    let (a, b) = (p.0[3] > 0, q.0[3] > 0);
+                    if a && b {
+                        inter += 1;
+                        shared += 1;
+                        dist += (p.0[0].abs_diff(q.0[0]) as f64
+                            + p.0[1].abs_diff(q.0[1]) as f64
+                            + p.0[2].abs_diff(q.0[2]) as f64)
+                            / 3.0;
+                    }
+                    if a || b {
+                        uni += 1;
+                    }
+                }
+                iou_sum += inter as f64 / uni.max(1) as f64;
+                dist_sum += dist / shared.max(1) as f64;
+            }
+            (iou_sum / frames.len() as f64, dist_sum / frames.len() as f64)
+        };
+        let dom = score(Method::Dominant);
+        let avg = score(Method::Average);
+        let near = score(Method::Nearest);
+        println!("dominant  alphaIoU {:.3}  rgbDist {:.1}", dom.0, dom.1);
+        println!("average   alphaIoU {:.3}  rgbDist {:.1}", avg.0, avg.1);
+        println!("nearest   alphaIoU {:.3}  rgbDist {:.1}", near.0, near.1);
+        assert!(near.0 > dom.0 && near.1 < dom.1, "nearest must beat dominant on both axes");
+        assert!(avg.1 < dom.1, "average must beat dominant on colour distance");
     }
 
     #[test]

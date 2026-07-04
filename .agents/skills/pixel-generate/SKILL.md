@@ -42,9 +42,14 @@ mostly palette/edge cleanup); none from a from-scratch redraw.
   one shared `palette` / `auto_colors`, `fps`, `tag`) — slices the sheet into frames + a tag.
 - **Verify** (`live_save_preview` + lint), then **fix details ON the base** with `live_draw_pixels`:
   orphans, role-critical highlights (eyes/weapon/accent), collapsed silhouette; `$pixel-shade` ramps.
-- **Escalate:** review < 4 → re-import with the other method (dominant↔average) / other palette size.
-  Source badly broken → **REGENERATE with a stricter prompt** (a stronger generated source beats a
-  weaker manual redraw); don't hand-trace a bad source.
+- **Pick the method with `dry_run:true` first** — the import then writes one candidate per method
+  (dominant/average/nearest) + a side-by-side `board.png` to `<source>_candidates/`, drawing
+  nothing; judge silhouette/role-colour/thin-detail on the board, then re-invoke with the winner.
+  Rule of thumb: flat-colour AI renders → `average` (colour fidelity) or `nearest` (thin detail);
+  `dominant` suits pixel-native sources.
+- **Escalate:** review < 4 → different method / palette size (re-run dry_run). Source badly broken →
+  **REGENERATE with a stricter prompt** (a stronger generated source beats a weaker manual redraw);
+  don't hand-trace a bad source.
 
 **Generation prompt contract** (source quality is the #1 lever): 4–6 flat colours, features ≥8 px
 thick, flat `#ff00ff`/transparent bg, integer ratio (128→32), same scale + shared foot baseline

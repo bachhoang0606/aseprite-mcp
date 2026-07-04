@@ -81,12 +81,18 @@ palette/edge cleanup, far cheaper than redrawing 100%).
 5. **Rig / animate** if needed (`/pixel-new` rig, `/pixel-animate`).
 6. **Self-review:** `/pixel-review` (rules/06 + rules/07) — fix must-fail items before done.
 
-**Escalate / fall back:**
-- Review score < 4 or role-critical thin detail lost → re-import with the other method
-  (`dominant` ↔ `average`) or another palette size and compare before committing.
-- Source is badly broken (wrong pose/direction, missing frames, painterly mush) →
-  **REGENERATE with a stricter §2 contract prompt** — do *not* hand-trace a bad source; a
-  stronger generated source beats a weaker manual redraw.
+**Pick the method with `dry_run` (no global winner exists):**
+- Before committing, call the import with **`dry_run:true`** — it writes one candidate per
+  method (`dominant` / `average` / `nearest`) plus a side-by-side `board.png` to
+  `<source>_candidates/`, drawing nothing. Read the board, judge silhouette / role-colour /
+  thin-detail survival, then re-invoke without `dry_run` using the winner.
+- Rule of thumb (real-data benchmarked, gap-analysis §6): flat-colour AI renders →
+  `average` (best colour fidelity) or `nearest` (best thin-detail/mask); `dominant` suits
+  already-pixel-native sources. Escalate palette size only if role colours are lost.
+
+**Fall back:** source badly broken (wrong pose/direction, missing frames, painterly mush) →
+**REGENERATE with a stricter §2 contract prompt** — do *not* hand-trace a bad source; a
+stronger generated source beats a weaker manual redraw.
 
 ## 4. Cost & licensing gate (paid tier only — §2.3 / paid §2.1)
 - **Opt-in + key + budget.** Never make a paid call without an explicit user opt-in (`--online` /

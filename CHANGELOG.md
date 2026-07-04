@@ -3,6 +3,18 @@
 ## Unreleased
 
 ### Added
+- **`nearest` import method + `dry_run` candidates (Group B #3/#4 — the pick-the-base
+  step of the base-and-fix flow).** `live_import_reference`/`live_import_animation` gain
+  `method:"nearest"` (centre sample — the studio's winning m05/m10 "zoom" family; keeps
+  thin blade/scarf/VFX details a vote or mean dissolves) and `dry_run:true`, which renders
+  one candidate per method (dominant/average/nearest) plus a side-by-side `board.png` to
+  `<source>_candidates/` **without drawing anything** — inspect, pick, re-invoke with the
+  winner. Animation dry-run emits one re-assembled sheet per method (contact-sheet style).
+  **Real-data efficacy gate** (`real_sheet_zoom_family_beats_dominant`, `--ignored`):
+  on the shipped assassin production sheet the zoom family beats the vote — nearest
+  alphaIoU 0.863 / rgbDist 15.4 and average 0.846 / 12.8 vs dominant 0.754 / 24.3 —
+  matching the earlier Python bench exactly (centre-sample formula pinned by unit test).
+  `/pixel-generate` (all 3 copies) now routes method choice through dry_run.
 - **Animation-timing gate (`tools/timing_lint.py` + `knowledge/timing-budgets.json`).**
   The animation rule family (`rules/04`) was the one major ruleset still encoded as
   prose with no machine check, even though the data is in the live API. The linter
