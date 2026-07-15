@@ -16,7 +16,7 @@ anyhow = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "std", "fmt"] }
 futures-util = "0.3"
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 # PNG-only: decode the raw 1x save and nearest-neighbor upscale previews so a
 # vision model can actually read small sprites (perception overhaul, Path 1).
 image = { version = "0.25", default-features = false, features = ["png"] }
